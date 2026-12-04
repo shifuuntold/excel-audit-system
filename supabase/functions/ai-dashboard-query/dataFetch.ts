@@ -77,9 +77,11 @@ interface FetchArgs {
   queryType: QueryType;
   startDate: string | null;
   endDate: string | null;
+  /** Server-side only: receives technical detail that must not reach the user. */
+  onError?: (message: string, detail: unknown) => void;
 }
 
-export async function fetchData({ supabase, queryType, startDate, endDate }: FetchArgs): Promise<FetchResult> {
+export async function fetchData({ supabase, queryType, startDate, endDate, onError }: FetchArgs): Promise<FetchResult> {
   const base = { p_start_date: startDate || null, p_end_date: endDate || null };
   const diagnostics: Diagnostic[] = [];
 
@@ -105,7 +107,8 @@ export async function fetchData({ supabase, queryType, startDate, endDate }: Fet
     try {
       return (await rpc<Row>("get_ai_audit_submission_metrics", base)) || {};
     } catch (e) {
-      diagnostics.push({ source: "get_ai_audit_submission_metrics", code: "not_object", message: `Legacy summary unavailable: ${e instanceof Error ? e.message : String(e)}` });
+      onError?.("legacy summary unavailable", e instanceof Error ? e.message : String(e));
+      diagnostics.push({ source: "get_ai_audit_submission_metrics", code: "not_object", message: "Product and competitor context was unavailable for this answer." });
       return {};
     }
   }

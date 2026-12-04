@@ -279,7 +279,7 @@ export async function buildBrief(
 
   const gate = sampleGate(total, deps.minAudits, period);
   if (!gate.sufficient) {
-    return { status: 200, body: { success: true, mode: "weekly_brief", period: { startDate, endDate }, insufficient_data: true, summary: gate.message, critical_risks: [], recommended_actions: [], key_findings: [], significant_changes: [], affected: { areas: [], outlets: [], auditors: [] }, flags: [], confidence: null, coverage_pct: null, best_area: null, worst_area: null, promotion_activity_pct: null, top_competitor: null, diagnostics: fetched.diagnostics } };
+    return { status: 200, body: { success: true, mode: "weekly_brief", period: { startDate, endDate }, generated_at: new Date().toISOString(), insufficient_data: true, summary: gate.message, critical_risks: [], recommended_actions: [], key_findings: [], significant_changes: [], affected: { areas: [], outlets: [], auditors: [] }, flags: [], confidence: null, coverage_pct: null, best_area: null, worst_area: null, promotion_activity_pct: null, top_competitor: null, diagnostics: fetched.diagnostics } };
   }
 
   const prevTotal = fetched.bundle.trend?.previous?.total_audits;
@@ -348,7 +348,7 @@ Return ONLY valid JSON: {"summary": "...", "recommended_actions": ["..."], "top_
   return {
     status: 200,
     body: {
-      success: true, mode: "weekly_brief", period: { startDate, endDate },
+      success: true, mode: "weekly_brief", period: { startDate, endDate }, generated_at: new Date().toISOString(),
       coverage_pct: o.coverage_pct, best_area: best, worst_area: worst,
       promotion_activity_pct: o.promotion_rate_pct, top_competitor: competitor,
       critical_risks: criticalRisks, key_findings: keyFindings, significant_changes: changes, affected,

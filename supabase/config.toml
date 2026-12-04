@@ -1,0 +1,12 @@
+# Supabase CLI configuration (only what this repository needs to pin).
+# The rest of the project settings live in the Supabase dashboard.
+project_id = "excel-audit-system"
+
+# The AI endpoint reads team-wide audit data with the service-role key, so
+# it must never be reachable without a signed-in user. The platform-level
+# JWT check below is the FIRST layer. The function ALSO verifies the user
+# and their role itself (supabase/functions/ai-dashboard-query/auth.ts),
+# because the public anon key is a valid JWT and would pass this check.
+# Do not set verify_jwt = false for this function.
+[functions.ai-dashboard-query]
+verify_jwt = true
