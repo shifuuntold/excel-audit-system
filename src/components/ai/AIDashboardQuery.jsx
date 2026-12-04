@@ -272,7 +272,7 @@ export default function AIDashboardQuery({ dateRange, pageContext }) {
                     }}
                 >
                     <FileBarChart size={16} />
-                    {briefPending ? "Generating brief..." : "Generate Weekly Executive Brief"}
+                    {briefPending ? "Generating brief..." : "Generate Management Brief"}
                 </button>
             )}
 
@@ -570,8 +570,16 @@ function BriefCard({ message, dateRange }) {
         <div style={{ border: `1px solid ${B.blueLight}`, borderRadius: 14, padding: 16, background: B.blueFaint }}>
             <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 10 }}>
                 <FileBarChart size={15} style={{ color: B.blue }} />
-                <p style={{ margin: 0, fontSize: 13, fontWeight: 800, color: B.blue }}>Weekly Executive Brief</p>
+                <p style={{ margin: 0, fontSize: 13, fontWeight: 800, color: B.blue }}>Management Brief</p>
             </div>
+
+            {message.brief?.period && (
+                <p style={{ margin: "0 0 10px", fontSize: 11.5, color: B.muted, lineHeight: 1.5 }}>
+                    Period: {message.brief.period.startDate && message.brief.period.endDate ? `${message.brief.period.startDate} to ${message.brief.period.endDate}` : "all available dates"}
+                    {message.brief.generated_at ? ` · Generated ${new Date(message.brief.generated_at).toLocaleString()}` : ""}
+                    {" · Figures are calculated from the audit data; the summary and actions are AI-written."}
+                </p>
+            )}
 
             {message.pending && (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
