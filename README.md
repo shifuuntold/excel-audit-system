@@ -98,13 +98,47 @@ no server to maintain. Row-Level Security policies (in `supabase/`) are
 the actual enforcement layer for the role system — the UI hides things
 a role shouldn't see, but the database is what actually blocks it.
 
+## AI Audit Analyst
+
+Supervisors and admins can ask questions about audit data and request a **Management Brief**.
+The database and fixed rules calculate every figure; Gemini only explains them, and the server
+checks its reply before showing it. Access is enforced on the server by role, requests are
+validated and rate-limited, and answers show their evidence. Details, contracts, limits and
+open problems: [`docs/AI_ARCHITECTURE.md`](docs/AI_ARCHITECTURE.md). The evaluation framework is in
+[`docs/AI_EVALUATION.md`](docs/AI_EVALUATION.md); **no evaluation has been run yet**, so no
+accuracy claim is made.
+
+### Roles and AI access
+| Role | Audits | AI assistant / brief | AI report narration |
+|---|---|---|---|
+| Auditor | own | no | yes |
+| Supervisor | all | yes | yes |
+| Admin | all | yes | yes |
+
+### Edge Function configuration
+`GEMINI_API_KEY` (required, server only) · optional `GEMINI_MODEL`, `AI_MIN_AUDITS`, `AI_RATE_LIMIT_*`.
+The service-role key is used only inside the Edge Function after the caller is authenticated and authorised.
+
+### Database
+Migrations in `supabase/migrations` add normalised outlets with stable ids, server-side location
+verification, the AI analytics functions and rate limiting. They replay on a fresh PostgreSQL
+(`npm test`), **but the base tables and policies are not versioned**, so a database cannot yet be rebuilt
+from this repository alone. Apply the new migrations in order after taking a backup; see
+[`docs/outlet-backfill.md`](docs/outlet-backfill.md).
+
+### Testing and CI
+`npm run lint`, `npm test` (unit tests, database migration tests, AI logic tests with a fake model) and
+`npm run build` run on every pull request (`.github/workflows/ci.yml`).
+
 ## Known limitations
+
 
 - User creation is self-service sign-up (an Admin then promotes roles
   from the Admin panel) rather than Admin-initiated invites — a true
   invite flow would need a Supabase Edge Function holding the service-role
   key, which is a deliberate scope cut to avoid ever shipping that key
   to the browser.
+- The AI report narration still receives metrics computed in the browser (see `docs/AI_ARCHITECTURE.md`).
 - Reports currently fetch and aggregate client-side, which is fine at
   current audit volumes but would need a server-side aggregation (e.g. a
   Postgres view or RPC function) if audit volume grows into the thousands.

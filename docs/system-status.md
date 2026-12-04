@@ -21,7 +21,7 @@ because the live base schema (`profiles`, `areas`, `audit_submissions`, their po
 | Rules engine on a single data contract | Implemented and verified | `contract.ts`; each contract is checked against the SQL output in tests; 31 rule tests. |
 | `get_ai_audit_submission_metrics` | Not verifiable | Its SQL is not in the repo; used only for pass-through context (product availability, competitors). No rule reads it. |
 | Silent rule failure | Fixed and verified | Every rule returns `evaluated`, `not_applicable` or `error` with diagnostics. |
-| AI Edge Function authorization | Implemented but not fully verified | 13 tests of the decision logic. Whether JWT verification is enabled for the deployed function cannot be seen from the repo (no `config.toml`). |
+| AI Edge Function authorization | Implemented but not fully verified | 13 tests of the decision logic. `supabase/config.toml` now sets `verify_jwt = true`; whether the deployed function was deployed with that setting is **not verified**. |
 | Service-role key kept server-side | Verified in source | Only `Deno.env` in the Edge Function; no occurrence in `src/`, `scripts/` or build config. Deployed environment variables not inspected. |
 | Trust/scope prompt, strict output structure, numeric verification, minimum-sample gate, injection redaction | Implemented and verified | `guard.ts`, `pipeline.ts`; 60 tests with a fake model. |
 | Repeat-problem detection per outlet | Implemented but not fully verified | SQL function + rule R10 tested; depends on the outlet migration. |
@@ -43,3 +43,20 @@ because the live base schema (`profiles`, `areas`, `audit_submissions`, their po
 | Migrations `20260805` and `20260807` cannot be replayed on a fresh database (invalid SQL, later hotfixed by `20260808`). | Left untouched (already applied in production); pinned by a test. |
 | Confidence level was driven by contact-detail gaps that no analysis uses. | Now driven by missing outlet link and missing GPS only. |
 | Report-mode text and conversation history from the browser were trusted. | Sanitised, injection-redacted and, for reports, number-verified. |
+
+## Second hardening pass (added)
+
+| Item | Status | Evidence / caveat |
+|---|---|---|
+| Migration chain replays on a fresh database | Implemented and verified | `20260805` and `20260807` contained SQL PostgreSQL rejects (ERROR 42803); corrected. A test replays every migration and expects zero failures. The base tables are still not versioned (**blocked**). |
+| Request validation (modes, dates, ranges, lengths, unknown fields, body size) | Implemented and verified | `validate.ts`, 12 tests. |
+| Per-user rate limiting, fails closed | Implemented and verified (logic and SQL); limits are judgement | Migration `20260812`; 8 SQL tests and 5 logic tests. |
+| Bounded retries, timeouts, typed Gemini errors, JSON mode | Implemented and verified with a mocked provider | Not run against the live API. Response schema deliberately not sent (unverified). |
+| Safe error messages, structured logs without credentials | Implemented and verified | `errors.ts`, `log.ts`. |
+| Database error text no longer reaches the user | Fixed and verified | Previously returned in `diagnostics` and error bodies. |
+| Dates interpreted in East Africa Time | Implemented and verified | Migration `20260813`; the legacy summary function is not in the repo and is left in UTC. |
+| Management Brief renamed; period and generation time shown | Implemented but not fully verified | UI text only; not exercised in a browser. |
+| CI (lint, test, build) | Patch prepared | `.github/workflows/ci.yml`; has not run on GitHub yet. |
+| `full_report` computed server-side | **Proposed, not done** | Still narrates browser-computed metrics (validated and number-checked). |
+| `ai_feedback` table / `ai_messages` split | Proposed | JSON column kept; trade-off documented. |
+| Dependency vulnerabilities | Not fixed | `npm audit`: dompurify, nanoid, react-router, source-map-js, vite (fixes exist) and xlsx (no fix available; the app only writes workbooks). `npm audit fix` crashed in this environment; run it locally and test. |
