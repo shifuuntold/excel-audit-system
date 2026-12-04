@@ -51,17 +51,15 @@ beforeAll(async () => {
   }
 });
 
-// FINDING: two historical migrations define get_ai_outlet_metrics with a
-// correlated subquery PostgreSQL rejects ("subquery uses ungrouped column").
-// 20260808 is the hotfix that supersedes them. A fresh database therefore
-// cannot replay the history in order; production evidently got the fixed
-// function another way. They are left untouched (already applied there);
-// this test pins the list so any NEW replay failure is noticed.
-const KNOWN_SUPERSEDED = ["20260805000000_outlet_coordinates.sql", "20260807000000_exclude_generic_outlet_names.sql"];
+// History note: 20260805 and 20260807 originally contained a correlated
+// subquery PostgreSQL rejects (ERROR 42803) and could only be skipped on a
+// fresh database. They now use the corrected form from 20260808, so the
+// whole chain must replay with no failures. This test fails if any future
+// migration cannot be applied in order.
 const replayFailures = [];
 describe("migration replay on a fresh database", () => {
-  it("only the two known-superseded migrations fail; everything else applies", () => {
-    expect(replayFailures).toEqual(KNOWN_SUPERSEDED);
+  it("every migration applies in order on a fresh database", () => {
+    expect(replayFailures).toEqual([]);
   });
 });
 
@@ -304,5 +302,83 @@ describe("analytics functions return exactly the contracted fields", () => {
   });
   it("get_ai_cross_dimension rejects an unknown dimension", async () => {
     await expect(q("select get_ai_cross_dimension(null,null,'bogus')")).rejects.toThrow(/Unknown dimension/);
+  });
+});
+
+describe("AI rate limiting (ai_rate_limit_check)", () => {
+  const check = async (user, mode, limit = 3, window = 600) =>
+    (await q("select ai_rate_limit_check($1,$2,$3,$4) as r", [user, mode, limit, window]))[0].r;
+  beforeAll(async () => { await db.exec("delete from ai_usage_log;"); });
+
+  it("allows requests up to the limit, then refuses with a wait time", async () => {
+    for (let i = 1; i <= 3; i++) {
+      const r = await check(AUD, "query");
+      expect(r).toMatchObject({ allowed: true, used: i, limit: 3 });
+    }
+    const blocked = await check(AUD, "query");
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.retry_after_seconds).toBeGreaterThanOrEqual(1);
+    expect(blocked.retry_after_seconds).toBeLessThanOrEqual(600);
+  });
+  it("refused requests are not logged (hammering cannot extend the lockout)", async () => {
+    const [{ n }] = await q("select count(*)::int as n from ai_usage_log where user_id=$1 and mode='query'", [AUD]);
+    expect(n).toBe(3);
+    await check(AUD, "query"); await check(AUD, "query");
+    expect((await q("select count(*)::int as n from ai_usage_log where user_id=$1 and mode='query'", [AUD]))[0].n).toBe(3);
+  });
+  it("limits are per mode and per user", async () => {
+    expect((await check(AUD, "weekly_brief")).allowed).toBe(true);
+    expect((await check(AUD2, "query")).allowed).toBe(true);
+  });
+  it("requests outside the window no longer count", async () => {
+    await q("update ai_usage_log set created_at = now() - interval '11 minutes' where user_id=$1 and mode='query'", [AUD]);
+    const r = await check(AUD, "query");
+    expect(r).toMatchObject({ allowed: true, used: 1 });
+  });
+  it("rejects a nonsensical limit or window", async () => {
+    await expect(check(AUD, "query", 0, 600)).rejects.toThrow(/positive/);
+    await expect(check(AUD, "query", 3, 0)).rejects.toThrow(/positive/);
+  });
+  it("rejects an unknown mode (table constraint)", async () => {
+    await expect(check(AUD, "export_everything")).rejects.toThrow();
+  });
+  it("a signed-in user cannot call the limiter or read the log", async () => {
+    await asUser(AUD, async () => {
+      await expect(q("select ai_rate_limit_check($1,'query',3,600)", [AUD2])).rejects.toThrow(/permission denied/);
+      expect(await q("select * from ai_usage_log")).toHaveLength(0);
+    });
+  });
+  it("prune removes only old rows", async () => {
+    await q("insert into ai_usage_log (user_id, mode, created_at) values ($1,'query', now() - interval '40 days')", [SUP]);
+    const [{ n }] = await q("select ai_usage_prune(30) as n");
+    expect(n).toBeGreaterThanOrEqual(1);
+    expect((await q("select count(*)::int as c from ai_usage_log where created_at < now() - interval '30 days'"))[0].c).toBe(0);
+  });
+});
+
+describe("analytics dates are interpreted in East Africa Time", () => {
+  beforeAll(async () => {
+    await db.exec("truncate audit_submissions cascade;");
+    // 22:30 UTC on 1 Nov = 01:30 on 2 Nov in Nairobi
+    await q("insert into audit_submissions (user_id, created_at, outlet, products, market) values ($1,'2026-11-01T22:30:00Z','{\"shop_name\":\"Night Shop\",\"area_name\":\"Kangemi\"}','{}','{\"visited\":\"Yes\"}')", [AUD]);
+  });
+  const total = async (start, end) =>
+    (await q("select (get_ai_overview_metrics($1,$2)->'overall'->>'total_audits')::int as n", [start, end]))[0].n;
+
+  it("an audit made at 01:30 Nairobi time on 2 Nov belongs to 2 Nov, not 1 Nov", async () => {
+    expect(await total("2026-11-02", "2026-11-02")).toBe(1);
+    expect(await total("2026-11-01", "2026-11-01")).toBe(0);
+  });
+  it("the same boundary holds for the per-auditor and cross-dimension functions", async () => {
+    const [{ r }] = await q("select get_ai_auditor_metrics('2026-11-02','2026-11-02') as r");
+    expect(r.find((a) => a.auditor_id === AUD).audit_count).toBe(1);
+    const [{ r: none }] = await q("select get_ai_auditor_metrics('2026-11-01','2026-11-01') as r");
+    expect(none.find((a) => a.auditor_id === AUD).audit_count).toBe(0);
+  });
+  it("every AI analytics function has its time zone pinned", async () => {
+    const rows = await q(`select proname, proconfig from pg_proc where proname in
+      ('get_ai_overview_metrics','get_ai_outlet_metrics','get_ai_outlet_repeat_issues','get_ai_cross_dimension','get_ai_auditor_metrics','get_ai_distributor_metrics')`);
+    expect(rows).toHaveLength(6);
+    for (const r of rows) expect(r.proconfig, r.proname).toContain("TimeZone=Africa/Nairobi");
   });
 });
