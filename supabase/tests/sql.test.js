@@ -382,3 +382,81 @@ describe("analytics dates are interpreted in East Africa Time", () => {
     for (const r of rows) expect(r.proconfig, r.proname).toContain("TimeZone=Africa/Nairobi");
   });
 });
+
+describe("AI feedback table and summary", () => {
+  const key = (n) => `message-key-${n}`;
+  const rate = (uid, k, feedback, extra = {}) => q(
+    `insert into ai_feedback (user_id, message_key, feedback, query_type, reason, data_confidence)
+     values ($1,$2,$3,$4,$5,$6) on conflict (user_id, message_key) do update set feedback = excluded.feedback, reason = excluded.reason
+     returning id`,
+    [uid, k, feedback, extra.type ?? "risk_summary", extra.reason ?? null, extra.confidence ?? "High"]);
+
+  beforeAll(async () => { await db.exec("delete from ai_feedback;"); });
+
+  it("a user can rate as themselves", async () => {
+    await asUser(AUD, async () => { await rate(AUD, key(1), "helpful"); });
+    expect((await q("select count(*)::int n from ai_feedback"))[0].n).toBe(1);
+  });
+  it("rating again replaces the rating instead of adding a second row", async () => {
+    await asUser(AUD, async () => { await rate(AUD, key(1), "unhelpful", { reason: "wrong_numbers" }); });
+    const rows = await q("select feedback, reason from ai_feedback where message_key = $1", [key(1)]);
+    expect(rows).toEqual([{ feedback: "unhelpful", reason: "wrong_numbers" }]);
+  });
+  it("a user cannot rate on behalf of someone else", async () => {
+    await asUser(AUD, async () => { await expect(rate(AUD2, key(2), "helpful")).rejects.toThrow(); });
+  });
+  it("rejects invalid ratings, reasons, a reason on a helpful rating, short keys and long comments", async () => {
+    const insert = (cols, vals) => q(`insert into ai_feedback (user_id, ${cols}) values ($1, ${vals.map((_, i) => `$${i + 2}`).join(",")})`, [AUD, ...vals]);
+    await expect(insert("message_key, feedback", [key(3), "great"])).rejects.toThrow();
+    await expect(insert("message_key, feedback, reason", [key(3), "unhelpful", "made_up"])).rejects.toThrow();
+    await expect(insert("message_key, feedback, reason", [key(3), "helpful", "unclear"])).rejects.toThrow();
+    await expect(insert("message_key, feedback", ["short", "helpful"])).rejects.toThrow();
+    await expect(insert("message_key, feedback, comment", [key(3), "helpful", "x".repeat(501)])).rejects.toThrow();
+  });
+  it("users see only their own feedback; supervisors see everyone's", async () => {
+    await rate(AUD2, key(4), "helpful");
+    await asUser(AUD, async () => { expect((await q("select user_id from ai_feedback")).every((r) => r.user_id === AUD)).toBe(true); });
+    await asUser(SUP, async () => { expect((await q("select count(*)::int n from ai_feedback"))[0].n).toBe(2); });
+  });
+  it("a user cannot change or delete someone else's rating", async () => {
+    await asUser(AUD, async () => {
+      await q("update ai_feedback set feedback = 'unhelpful' where message_key = $1", [key(4)]);
+      await q("delete from ai_feedback where message_key = $1", [key(4)]);
+    });
+    expect((await q("select feedback from ai_feedback where message_key = $1", [key(4)]))[0].feedback).toBe("helpful");
+  });
+  it("a user can withdraw their own rating", async () => {
+    await asUser(AUD, async () => { await q("delete from ai_feedback where message_key = $1", [key(1)]); });
+    expect(await q("select 1 from ai_feedback where message_key = $1", [key(1)])).toHaveLength(0);
+  });
+  it("the summary counts, groups by query type, lists reasons, and flags a small sample", async () => {
+    await db.exec("delete from ai_feedback;");
+    await rate(AUD, key(10), "helpful", { type: "risk_summary" });
+    await rate(AUD, key(11), "helpful", { type: "risk_summary" });
+    await rate(AUD, key(12), "unhelpful", { type: "risk_summary", reason: "wrong_numbers" });
+    await rate(AUD2, key(13), "unhelpful", { type: "area_performance", reason: "unclear" });
+    const [{ r }] = await asUser(SUP, async () => q("select ai_feedback_summary() as r"));
+    expect(r).toMatchObject({ total: 4, helpful: 2, unhelpful: 2, helpful_rate_pct: 50, min_sample: 30, sample_sufficient: false });
+    const risk = r.by_query_type.find((x) => x.query_type === "risk_summary");
+    expect(risk).toMatchObject({ total: 3, helpful: 2, unhelpful: 1, helpful_rate_pct: 66.7, sample_sufficient: false });
+    expect(r.unhelpful_reasons).toEqual([{ reason: "unclear", count: 1 }, { reason: "wrong_numbers", count: 1 }]);
+    expect(r.note).toMatch(/opinion, not correctness/);
+  });
+  it("the summary reports a sufficient sample only from 30 ratings", async () => {
+    await db.exec("delete from ai_feedback;");
+    for (let i = 0; i < 30; i++) await rate(AUD, `bulk-key-${String(i).padStart(3, "0")}`, i % 3 === 0 ? "unhelpful" : "helpful");
+    const [{ r }] = await asUser(SUP, async () => q("select ai_feedback_summary() as r"));
+    expect(r.total).toBe(30);
+    expect(r.sample_sufficient).toBe(true);
+  });
+  it("an ordinary user's summary covers only their own ratings", async () => {
+    await rate(AUD2, key(99), "helpful");
+    const [{ r }] = await asUser(AUD2, async () => q("select ai_feedback_summary() as r"));
+    expect(r.total).toBe(1);
+  });
+  it("an empty summary has no rate and no sample", async () => {
+    await db.exec("delete from ai_feedback;");
+    const [{ r }] = await q("select ai_feedback_summary() as r");
+    expect(r).toMatchObject({ total: 0, helpful_rate_pct: null, sample_sufficient: false, by_query_type: [] });
+  });
+});

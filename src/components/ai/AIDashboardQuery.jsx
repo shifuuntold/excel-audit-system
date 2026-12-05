@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../hooks/useAuth";
 import { loadConversation, saveConversation, clearConversation } from "../../services/aiConversationService";
+import { saveFeedback, clearFeedback } from "../../services/aiFeedbackService";
+import { FEEDBACK_REASONS, newFeedbackKey, nextFeedback } from "../../utils/aiFeedback";
 import { speakText, stopSpeaking } from "../../utils/speech";
 import { B } from "../../config/theme";
 import {
@@ -180,8 +182,29 @@ export default function AIDashboardQuery({ dateRange, pageContext }) {
         }
     }
 
-    function setFeedback(id, feedback) {
-        setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, feedback: m.feedback === feedback ? null : feedback } : m)));
+    // The screen keeps the rating in the conversation (as before) and also records it in the
+    // ai_feedback table so it can be analysed. A failed save never breaks the screen.
+    function setFeedback(id, pressed) {
+        const target = messages.find((m) => m.id === id);
+        if (!target) return;
+        const next = nextFeedback(target.feedback, pressed);
+        const key = target.feedbackKey || newFeedbackKey();
+        setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, feedback: next, feedbackKey: key, feedbackReason: null } : m)));
+        if (!user) return;
+        const save = next === null
+            ? clearFeedback(user.id, key)
+            : saveFeedback({ userId: user.id, key, feedback: next, result: target.result });
+        save.catch((err) => console.error("Failed to record AI feedback:", err));
+    }
+
+    function setFeedbackReason(id, reason) {
+        const target = messages.find((m) => m.id === id);
+        if (!target || target.feedback !== "unhelpful" || !target.feedbackKey) return;
+        const next = target.feedbackReason === reason ? null : reason;
+        setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, feedbackReason: next } : m)));
+        if (!user) return;
+        saveFeedback({ userId: user.id, key: target.feedbackKey, feedback: "unhelpful", reason: next, result: target.result })
+            .catch((err) => console.error("Failed to record AI feedback reason:", err));
     }
 
     function toggleReadAloud(id, text) {
@@ -300,6 +323,7 @@ export default function AIDashboardQuery({ dateRange, pageContext }) {
                             dateRange={dateRange}
                             onRegenerate={() => askAI(m.question, m.id)}
                             onFeedback={(fb) => setFeedback(m.id, fb)}
+                            onFeedbackReason={(r) => setFeedbackReason(m.id, r)}
                             speaking={speakingId === m.id}
                             onToggleReadAloud={(text) => toggleReadAloud(m.id, text)}
                         />
@@ -439,7 +463,7 @@ function EvidenceList({ evidence, verification }) {
     );
 }
 
-function MessageThread({ message, dateRange, onRegenerate, onFeedback, speaking, onToggleReadAloud }) {
+function MessageThread({ message, dateRange, onRegenerate, onFeedback, onFeedbackReason, speaking, onToggleReadAloud }) {
     if (message.isBrief) return <BriefCard message={message} dateRange={dateRange} />;
 
     return (
@@ -489,6 +513,7 @@ function MessageThread({ message, dateRange, onRegenerate, onFeedback, speaking,
                         message={message}
                         onRegenerate={onRegenerate}
                         onFeedback={onFeedback}
+                        onFeedbackReason={onFeedbackReason}
                         speaking={speaking}
                         onToggleReadAloud={onToggleReadAloud}
                     />
@@ -509,7 +534,7 @@ function MessageThread({ message, dateRange, onRegenerate, onFeedback, speaking,
     );
 }
 
-function MessageControls({ message, onRegenerate, onFeedback, speaking, onToggleReadAloud }) {
+function MessageControls({ message, onRegenerate, onFeedback, onFeedbackReason, speaking, onToggleReadAloud }) {
     const [copied, setCopied] = useState(false);
     const canReadAloud = typeof window !== "undefined" && "speechSynthesis" in window;
 
@@ -541,7 +566,7 @@ function MessageControls({ message, onRegenerate, onFeedback, speaking, onToggle
     };
 
     return (
-        <div style={{ display: "flex", alignItems: "center", gap: 2, marginTop: -6 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2, marginTop: -6 }}>
             <button onClick={handleCopy} title="Copy" style={iconBtnStyle}>
                 {copied ? <Check size={14} style={{ color: B.green }} /> : <Copy size={13} />}
             </button>
@@ -554,13 +579,33 @@ function MessageControls({ message, onRegenerate, onFeedback, speaking, onToggle
                 <RotateCcw size={13} />
             </button>
             <span style={{ width: 1, height: 16, background: B.blueLight, margin: "0 4px" }} />
-            <button onClick={() => onFeedback("helpful")} title="Helpful" style={iconBtnStyle}>
+            <button onClick={() => onFeedback("helpful")} title="Helpful" aria-label="Mark this answer helpful" aria-pressed={message.feedback === "helpful"} style={iconBtnStyle}>
                 <ThumbsUp size={13} style={message.feedback === "helpful" ? { color: B.green } : undefined} />
             </button>
-            <button onClick={() => onFeedback("unhelpful")} title="Not helpful" style={iconBtnStyle}>
+            <button onClick={() => onFeedback("unhelpful")} title="Not helpful" aria-label="Mark this answer not helpful" aria-pressed={message.feedback === "unhelpful"} style={iconBtnStyle}>
                 <ThumbsDown size={13} style={message.feedback === "unhelpful" ? { color: B.red } : undefined} />
             </button>
             {copied && <span style={{ fontSize: 11, color: B.green, fontWeight: 600, marginLeft: 2 }}>Copied!</span>}
+            {message.feedback === "unhelpful" && (
+                <div role="group" aria-label="Why was this not helpful?" style={{ display: "flex", flexWrap: "wrap", gap: 4, flexBasis: "100%", marginTop: 6 }}>
+                    <span style={{ fontSize: 11, color: B.muted, alignSelf: "center" }}>Why? (optional)</span>
+                    {FEEDBACK_REASONS.map((r) => (
+                        <button
+                            key={r.key}
+                            type="button"
+                            onClick={() => onFeedbackReason(r.key)}
+                            aria-pressed={message.feedbackReason === r.key}
+                            style={{
+                                fontSize: 11, padding: "3px 8px", borderRadius: 999, cursor: "pointer",
+                                border: `1px solid ${message.feedbackReason === r.key ? B.red : B.blueLight}`,
+                                background: message.feedbackReason === r.key ? B.redLight || "#fdecec" : "transparent", color: B.text,
+                            }}
+                        >
+                            {r.label}
+                        </button>
+                    ))}
+                </div>
+            )}
         </div>
     );
 }

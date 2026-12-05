@@ -16,7 +16,7 @@ No accuracy, grounding, usefulness or latency figure may be quoted from this rep
 | Role access | anonymous 401, auditor 403, supervisor 200 |
 | Consistency | agreement across repeated runs |
 | Usefulness / clarity / actionability | human ratings 1 to 5 (`evals/ratings-template.csv`) |
-| Helpfulness | feedback-button ratio (see limits below) |
+| Helpfulness | `select ai_feedback_summary();` (helpful rate overall and per query type, reasons for unhelpful ratings, and whether the sample reaches the 30-rating minimum) |
 | Query-classification accuracy | not automated yet: add expected `query_type` checks to the run (**PROPOSED**; the question set already carries `expected_query_type`) |
 
 ## Running
