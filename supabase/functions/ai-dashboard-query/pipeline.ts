@@ -20,13 +20,24 @@ import {
 } from "./guard.ts";
 import { THRESHOLDS } from "./rules.ts";
 import { EXECUTIVE_STYLE_RULES, TRUST_AND_SCOPE_RULES } from "./promptRules.ts";
-import { extractJson } from "./gemini.ts";
+import { extractJson, isReportFindingsShape } from "./gemini.ts";
+import type { ReportSource } from "./reportData.ts";
+import { buildAiReportMetrics, deriveAreaLabel } from "../_shared/reportMetrics.ts";
+import { buildReportFindingsPrompt, finalizeReportFindings, prepareReportInput } from "./report.ts";
+import type { Role } from "./auth.ts";
 
 export interface PipelineDeps {
   llm(prompt: string): Promise<string>;
   fetchData(queryType: QueryType, startDate: string | null, endDate: string | null): Promise<FetchResult>;
   minAudits: number;
   log?: (message: string, detail?: unknown) => void;
+}
+
+export interface ReportDeps {
+  llm: PipelineDeps["llm"];
+  fetchReportAudits(f: { role: Role; userId: string; startDate: string | null; endDate: string | null; areaId?: string }): Promise<ReportSource>;
+  minAudits: number;
+  log?: PipelineDeps["log"];
 }
 
 export interface PipelineResponse { status: number; body: Record<string, unknown> }
@@ -363,3 +374,47 @@ Return ONLY valid JSON: {"summary": "...", "recommended_actions": ["..."], "top_
 }
 
 export { previousPeriod };
+
+// ---------------------------------------------------------------------
+// Full report: the server fetches, scopes and calculates; the model only writes
+// ---------------------------------------------------------------------
+export async function buildReport(
+  req: { role: Role; userId: string; startDate: string | null; endDate: string | null; areaId?: string },
+  deps: ReportDeps,
+): Promise<PipelineResponse> {
+  const log = deps.log ?? noop;
+  const source = await deps.fetchReportAudits(req);
+  const period = periodLabel({ startDate: req.startDate, endDate: req.endDate });
+  const areaLabel = deriveAreaLabel({ areaId: req.areaId, areas: source.areas, audits: source.audits, areaMap: source.areaMap });
+
+  const metrics = buildAiReportMetrics(source.audits, areaLabel);
+  // The client gets the figures (so it can check them against its own screen), not the retailer comments.
+  const { rawFeedback: _omit, ...metricsForClient } = metrics;
+  const common = {
+    success: true, mode: "full_report", period: { startDate: req.startDate, endDate: req.endDate }, areaLabel,
+    generated_at: new Date().toISOString(), audits_used: source.audits.length, matching_audits: source.matching,
+    truncated: source.matching > source.audits.length, metrics: metricsForClient,
+  };
+
+  const gate = sampleGate(source.audits.length, deps.minAudits, period);
+  if (!gate.sufficient) return { status: 200, body: { ...common, insufficient_data: true, message: gate.message } };
+
+  const prepared = prepareReportInput(metrics)!;
+  const prompt = buildReportFindingsPrompt(prepared.input);
+
+  let findings: { key_observations: string[]; retailer_feedback: string[]; recommendations: string[] } | null = null;
+  for (let attempt = 1; attempt <= 2 && !findings; attempt++) {
+    try {
+      findings = extractJson(await deps.llm(prompt), isReportFindingsShape);
+    } catch (e) {
+      log("report output rejected", e instanceof Error ? e.message : "unparseable");
+    }
+  }
+  if (!findings) return { status: 502, body: { success: false, error: "The AI could not produce a valid report. Please try again." } };
+
+  const final = finalizeReportFindings(
+    { key_observations: findings.key_observations || [], retailer_feedback: findings.retailer_feedback || [], recommendations: findings.recommendations || [] },
+    prepared.input,
+  );
+  return { status: 200, body: { ...common, ...final, redactions: prepared.redactions } };
+}

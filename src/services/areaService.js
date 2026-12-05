@@ -25,12 +25,7 @@ export async function getAreaMap() {
     return _areaMapCache;
 }
 
-export function resolveAreaName(outlet, areaMap) {
-    if (!outlet) return "-";
-    // Prefer a name snapshot stored on the audit itself (survives area renames),
-    // fall back to resolving the id against the current areas table.
-    return outlet.area_name || areaMap?.[outlet.area_id] || outlet.area_id || "-";
-}
+export { resolveAreaName } from "../../supabase/functions/_shared/reportMetrics.ts";
 
 /**
  * Finds an existing area by name (case-insensitive) or creates it.

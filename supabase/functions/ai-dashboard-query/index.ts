@@ -1,10 +1,10 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { callGemini, extractJson, isReportFindingsShape, resolveModel } from "./gemini.ts";
+import { callGemini, resolveModel } from "./gemini.ts";
 import { fetchData } from "./dataFetch.ts";
 import { authorize } from "./auth.ts";
-import { answerQuestion, buildBrief } from "./pipeline.ts";
-import { buildReportFindingsPrompt, finalizeReportFindings, prepareReportInput } from "./report.ts";
+import { answerQuestion, buildBrief, buildReport } from "./pipeline.ts";
+import { fetchReportAudits } from "./reportData.ts";
 import { readMinAudits } from "./guard.ts";
 import { checkBodySize, validateRequest } from "./validate.ts";
 import { checkRateLimit, resolveLimits } from "./rateLimit.ts";
@@ -103,15 +103,16 @@ Deno.serve(async (req) => {
     }
 
     if (v.mode === "full_report") {
-      const prepared = prepareReportInput(v.reportData);
-      if (!prepared) return done({ success: false, error: "reportData is required for full_report mode" }, 400);
-      const raw = await callGemini(GEMINI_API_KEY, buildReportFindingsPrompt(prepared.input), { model: GEMINI_MODEL });
-      const findings = extractJson<{ key_observations: string[]; retailer_feedback: string[]; recommendations: string[] }>(raw, isReportFindingsShape);
-      const final = finalizeReportFindings(
-        { key_observations: findings.key_observations || [], retailer_feedback: findings.retailer_feedback || [], recommendations: findings.recommendations || [] },
-        prepared.input,
+      const r = await buildReport(
+        { role: decision.role, userId: decision.userId, startDate: v.startDate, endDate: v.endDate, areaId: v.areaId },
+        {
+          llm: deps.llm,
+          fetchReportAudits: (f) => fetchReportAudits(supabase, f, log),
+          minAudits: MIN_AUDITS,
+          log,
+        },
       );
-      return done({ success: true, mode: "full_report", ...final, redactions: prepared.redactions }, 200);
+      return done(r.body, r.status);
     }
 
     const r = await answerQuestion({ question: v.question, startDate: v.startDate, endDate: v.endDate, history: v.history }, deps);

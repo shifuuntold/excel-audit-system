@@ -13,9 +13,10 @@
 //   * the role is read server-side from the profiles table, never taken
 //     from the request body.
 //   * query / weekly_brief expose team-wide aggregates: supervisor, admin.
-//   * full_report narrates a report the client built from data it was
-//     already allowed to read (an auditor's own audits): any signed-in role.
-//     The function does no database access in that mode.
+//   * full_report: any signed-in role. The server fetches the audits itself
+//     and computes the figures (reportData.ts); an AUDITOR is limited to
+//     their own audits, supervisors and admins see all, exactly as in the
+//     app. The browser sends only filters, never figures.
 // Supervisors currently see ALL audits in this application (roles.js:
 // canViewAllAudits), and there is no team/area table, so "supervisor"
 // means organisation-wide here. Per-supervisor area scoping would need a

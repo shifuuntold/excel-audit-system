@@ -47,7 +47,7 @@ beforeAll(async () => {
   }
   const files = readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
   for (const f of files) {
-    try { await db.exec(migration(f)); } catch (e) { replayFailures.push(f); }
+    try { await db.exec(migration(f)); } catch { replayFailures.push(f); }
   }
 });
 

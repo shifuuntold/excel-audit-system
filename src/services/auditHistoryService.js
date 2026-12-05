@@ -1,4 +1,5 @@
 import { supabase } from "../lib/supabase";
+import { startOfDayEat, endOfDayEat } from "../../supabase/functions/_shared/reportMetrics.ts";
 
 /**
  * General-purpose audit query with optional filters.
@@ -33,11 +34,11 @@ export async function getAudits({
     }
 
     if (startDate) {
-        query = query.gte("created_at", `${startDate}T00:00:00`);
+        query = query.gte("created_at", startOfDayEat(startDate));
     }
 
     if (endDate) {
-        query = query.lte("created_at", `${endDate}T23:59:59`);
+        query = query.lte("created_at", endOfDayEat(endDate));
     }
 
     if (areaId) {

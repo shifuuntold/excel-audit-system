@@ -48,12 +48,31 @@ describe("request validation", () => {
     expect(v({ mode: "query", question: "x", history: [{ question: "a" }] }).ok).toBe(false);
     expect(v({ mode: "query", question: "x", history: [{ question: "a", answer: "b" }] }).ok).toBe(true);
   });
-  it("brief mode takes only dates; report mode needs reportData", () => {
+  it("brief mode takes only dates", () => {
     expect(v({ mode: "weekly_brief", question: "x" }, "weekly_brief").ok).toBe(false);
     expect(v({ mode: "weekly_brief", startDate: "2026-11-01", endDate: "2026-11-07" }, "weekly_brief").ok).toBe(true);
-    expect(v({ mode: "full_report" }, "full_report").ok).toBe(false);
-    expect(v({ mode: "full_report", reportData: { a: 1 } }, "full_report").ok).toBe(true);
-    expect(v({ mode: "full_report", reportData: {}, startDate: "2026-11-01" }, "full_report").ok).toBe(false);
+  });
+  it("report mode takes filters only: a client can no longer supply figures", () => {
+    for (const body of [
+      { mode: "full_report", reportData: { totalOutlets: 500 } },
+      { mode: "full_report", totalOutlets: 500 },
+      { mode: "full_report", productPenetration: [] },
+      { mode: "full_report", role: "admin" },
+    ]) {
+      const r = v(body, "full_report");
+      expect(r.ok, JSON.stringify(body)).toBe(false);
+    }
+    expect(v({ mode: "full_report" }, "full_report")).toMatchObject({ ok: true, value: { startDate: null, endDate: null } });
+    expect(v({ mode: "full_report", startDate: "2026-11-01", endDate: "2026-11-07", areaId: "a1b2-C3_d4" }, "full_report")).toMatchObject({ ok: true, value: { areaId: "a1b2-C3_d4" } });
+  });
+  it("report filters: one-sided dates are allowed (as on the report page); bad dates and area ids are not", () => {
+    expect(v({ mode: "full_report", startDate: "2026-11-01" }, "full_report").ok).toBe(true);
+    expect(v({ mode: "full_report", endDate: "2026-11-07" }, "full_report").ok).toBe(true);
+    expect(v({ mode: "full_report", startDate: "2026-02-30" }, "full_report").ok).toBe(false);
+    expect(v({ mode: "full_report", startDate: "2026-11-08", endDate: "2026-11-07" }, "full_report").ok).toBe(false);
+    for (const id of ["", "a b", "x".repeat(65), "1; drop table audits", "../x", 5, { $ne: 1 }]) {
+      expect(v({ mode: "full_report", areaId: id }, "full_report").ok, String(id)).toBe(false);
+    }
   });
   it("parseIsoDate accepts only real dates", () => {
     expect(parseIsoDate("2024-02-29")).not.toBeNull();

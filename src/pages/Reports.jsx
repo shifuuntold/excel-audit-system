@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../hooks/useAuth";
 import { canViewAllAudits } from "../utils/roles";
 import { getAudits } from "../services/auditHistoryService";
-import { getAreas, getAreaMap, resolveAreaName } from "../services/areaService";
+import { getAreas, getAreaMap } from "../services/areaService";
+import { deriveAreaLabel } from "../../supabase/functions/_shared/reportMetrics.ts";
+import { compareReportMetrics } from "../services/reportConsistency";
 import { buildReportData, generateAiReportSections, formatReportDate, formatReportAsText } from "../services/reportService";
 import { localIsoDate as isoDate } from "../utils/format";
 import { speakText, stopSpeaking } from "../utils/speech";
@@ -86,16 +88,7 @@ export default function Reports() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [user, isSupervisor, startDate, endDate, areaId]);
 
-    const areaLabel = useMemo(() => {
-        if (areaId) {
-            const match = areas.find((a) => String(a.id) === String(areaId));
-            return match?.name || "Selected Area";
-        }
-        const distinct = [...new Set(audits.map((a) => resolveAreaName(a.outlet, areaMap)))];
-        if (distinct.length === 0) return "All Areas";
-        if (distinct.length <= 3) return distinct.join(" & ");
-        return `${distinct.length} Areas`;
-    }, [areaId, areas, audits, areaMap]);
+    const areaLabel = useMemo(() => deriveAreaLabel({ areaId, areas, audits, areaMap }), [areaId, areas, audits, areaMap]);
 
     const reportData = useMemo(() => buildReportData(audits, areaMap), [audits, areaMap]);
     const reportDateLabel = formatReportDate(startDate, endDate);
@@ -109,33 +102,26 @@ export default function Reports() {
         setAiLoading(true);
         setAiError(null);
         try {
-            const topCompetitorCategories = [...reportData.competitorTallyByCategory]
-                .filter(([catKey]) => catKey !== "other")
-                .sort((a, b) => b[1].reduce((s, [, c]) => s + c, 0) - a[1].reduce((s, [, c]) => s + c, 0))
-                .slice(0, 3)
-                .map(([catKey]) => catKey);
-
+            // The browser sends only the filters. The server fetches the audits itself
+            // (limited to what this user may see) and computes the figures the AI writes from.
             const { data, error: fnError } = await supabase.functions.invoke("ai-dashboard-query", {
                 body: {
                     mode: "full_report",
-                    reportData: {
-                        areaLabel,
-                        totalOutlets: reportData.totalOutlets,
-                        productPenetration: reportData.productPenetration.map((p) => ({
-                            label: p.label, count: p.count, pct: p.pct, tier: p.tier,
-                        })),
-                        topCompetitorCategories,
-                        distributorCount: reportData.distributorTally.length,
-                        promotionYes: reportData.promotionYes,
-                        promotionNo: reportData.promotionNo,
-                        visitedNo: reportData.visitedNo,
-                        rawFeedback: reportData.feedback.slice(0, 30),
-                    },
+                    startDate: startDate || undefined,
+                    endDate: endDate || undefined,
+                    areaId: areaId || undefined,
                 },
             });
 
             if (fnError) throw fnError;
             if (!data?.success) throw new Error(data?.error || "Report generation failed");
+            if (data.insufficient_data) throw new Error(data.message || "There are too few audits in this period to write a reliable report.");
+
+            // Never show AI text next to figures it was not written from.
+            const differences = compareReportMetrics(reportData, data.metrics);
+            if (differences.length > 0) {
+                throw new Error(`The figures on this page differ from the server's count (${differences[0]}). Reload the page and generate the report again.`);
+            }
 
             const sections = generateAiReportSections(reportData, { areaLabel, startDate, endDate }, {
                 keyObservations: data.key_observations,

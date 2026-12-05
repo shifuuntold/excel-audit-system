@@ -13,7 +13,7 @@ export const MAX_HISTORY_CHARS = 1000;
 const ALLOWED_KEYS: Record<Mode, readonly string[]> = {
   query: ["mode", "question", "startDate", "endDate", "history"],
   weekly_brief: ["mode", "startDate", "endDate"],
-  full_report: ["mode", "reportData"],
+  full_report: ["mode", "startDate", "endDate", "areaId"],
 };
 
 export interface ValidRequest {
@@ -22,7 +22,7 @@ export interface ValidRequest {
   startDate: string | null;
   endDate: string | null;
   history?: Array<{ question: string; answer: string }>;
-  reportData?: Record<string, unknown>;
+  areaId?: string;
 }
 
 export type Validation = { ok: true; value: ValidRequest } | { ok: false; status: 400 | 413; error: string };
@@ -51,29 +51,37 @@ export function validateRequest(raw: unknown, mode: Mode, now: Date = new Date()
   // ---- dates (query and weekly_brief) ----
   let startDate: string | null = null;
   let endDate: string | null = null;
-  if (mode !== "full_report") {
+  {
     const hasStart = body.startDate !== undefined && body.startDate !== null;
     const hasEnd = body.endDate !== undefined && body.endDate !== null;
-    if (hasStart !== hasEnd) return bad("Provide both startDate and endDate, or neither.");
-    if (hasStart && hasEnd) {
-      const s = parseIsoDate(body.startDate), e = parseIsoDate(body.endDate);
-      if (!s || !e) return bad("Dates must be real calendar dates in YYYY-MM-DD format.");
+    // reports may be filtered by one bound (the report page allows it); questions and briefs need both or neither
+    if (mode !== "full_report" && hasStart !== hasEnd) return bad("Provide both startDate and endDate, or neither.");
+    const s = hasStart ? parseIsoDate(body.startDate) : null;
+    const e = hasEnd ? parseIsoDate(body.endDate) : null;
+    if ((hasStart && !s) || (hasEnd && !e)) return bad("Dates must be real calendar dates in YYYY-MM-DD format.");
+    if (s && e) {
       if (s > e) return bad("startDate must not be after endDate.");
       const days = Math.round((e.getTime() - s.getTime()) / 86_400_000) + 1;
       if (days > MAX_RANGE_DAYS) return bad(`The date range must not exceed ${MAX_RANGE_DAYS} days.`);
+    }
+    if (e) {
       const tomorrow = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
       if (e > tomorrow) return bad("endDate must not be in the future.");
-      startDate = body.startDate as string;
-      endDate = body.endDate as string;
     }
+    if (hasStart) startDate = body.startDate as string;
+    if (hasEnd) endDate = body.endDate as string;
   }
 
   if (mode === "weekly_brief") return { ok: true, value: { mode, startDate, endDate } };
 
   if (mode === "full_report") {
-    const rd = body.reportData;
-    if (typeof rd !== "object" || rd === null || Array.isArray(rd)) return bad("reportData is required for full_report mode.");
-    return { ok: true, value: { mode, startDate: null, endDate: null, reportData: rd as Record<string, unknown> } };
+    // The server fetches the audits and computes every figure itself; the caller only chooses filters.
+    let areaId: string | undefined;
+    if (body.areaId !== undefined && body.areaId !== null) {
+      if (typeof body.areaId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(body.areaId)) return bad("areaId is not valid.");
+      areaId = body.areaId;
+    }
+    return { ok: true, value: { mode, startDate, endDate, areaId } };
   }
 
   // ---- query ----

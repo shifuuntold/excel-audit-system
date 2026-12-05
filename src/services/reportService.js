@@ -1,48 +1,11 @@
-import { ALL_PRODUCT_GROUPS, auditHasProductGroup, totalProductsRecorded } from "../utils/productSummary";
+import { ALL_PRODUCT_GROUPS, totalProductsRecorded } from "../utils/productSummary";
 import { resolveAreaName } from "./areaService";
 import { flattenCompetitors } from "../utils/competitors";
 import { flattenDistributors } from "../utils/distributors";
 import { COMPETITOR_CATEGORIES } from "../config/productCatalog";
+import { tally, computeProductPenetration, competitorTallyByCategory as computeCompetitorTally } from "../../supabase/functions/_shared/reportMetrics.ts";
 
 const COMPETITOR_CATEGORY_LABELS = Object.fromEntries(COMPETITOR_CATEGORIES.map((c) => [c.key, c.label]));
-
-// 6-tier penetration scale
-function penetrationLabel(pct) {
-    if (pct === 0) return "No penetration";
-    if (pct < 10) return "Very poor penetration";
-    if (pct < 25) return "Poor penetration";
-    if (pct < 50) return "Moderate penetration";
-    if (pct < 80) return "Good penetration";
-    return "Excellent penetration";
-}
-
-function normalizeName(name) {
-    return name
-        .trim()
-        .replace(/\s+/g, " ")
-        .toLowerCase();
-}
-
-function toTitleCase(name) {
-    return name.replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function tally(values) {
-    const counts = {};
-    const displayNames = {};
-
-    for (const raw of values) {
-        const key = normalizeName(raw);
-        if (!key) continue;
-        counts[key] = (counts[key] || 0) + 1;
-        // keep the first-seen casing as the display form, title-cased for consistency
-        if (!displayNames[key]) displayNames[key] = toTitleCase(key);
-    }
-
-    return Object.entries(counts)
-        .map(([key, count]) => [displayNames[key], count])
-        .sort((a, b) => b[1] - a[1]);
-}
 
 function countWord(n) {
     if (n === 1) return "One";
@@ -196,22 +159,12 @@ export function buildReportData(audits, areaMap) {
 
     const areaNames = [...new Set(audits.map((a) => resolveAreaName(a.outlet, areaMap)))];
 
-    const productPenetration = ALL_PRODUCT_GROUPS.map((group) => {
-        const count = audits.filter((a) => auditHasProductGroup(a.products, group.key)).length;
-        const pct = totalOutlets ? Math.round((count / totalOutlets) * 1000) / 10 : 0;
-        return { ...group, count, missing: totalOutlets - count, pct, tier: penetrationLabel(pct) };
-    }).sort((a, b) => b.pct - a.pct);
+    // Same formula the AI Edge Function uses (shared module); only the UI fields are added here.
+    const groupByKey = Object.fromEntries(ALL_PRODUCT_GROUPS.map((g) => [g.key, g]));
+    const productPenetration = computeProductPenetration(audits).map((row) => ({ ...groupByKey[row.key], ...row }));
 
     const competitorMentions = audits.flatMap((a) => flattenCompetitors(a.market));
-    const competitorsByCategory = {};
-    for (const { category, name } of competitorMentions) {
-        const key = category || "general";
-        if (!competitorsByCategory[key]) competitorsByCategory[key] = [];
-        competitorsByCategory[key].push(name);
-    }
-    const competitorTallyByCategory = Object.entries(competitorsByCategory)
-        .map(([key, names]) => [key, tally(names)])
-        .sort((a, b) => a[0].localeCompare(b[0]));
+    const competitorTallyByCategory = computeCompetitorTally(audits);
     // flat overall tally too, kept for anything that wants a single ranked list
     const competitorTally = tally(competitorMentions.map((c) => c.name));
 
