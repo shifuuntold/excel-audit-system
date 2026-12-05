@@ -29,7 +29,7 @@ Browser (signed-in user)
 |---|---|---|
 | `query` | supervisor, admin | team-wide aggregates (service-role key, after authorization) |
 | `weekly_brief` (shown as *Management Brief*) | supervisor, admin | team-wide aggregates |
-| `full_report` | auditor, supervisor, admin | no database access; narrates metrics supplied by the browser (see limitations) |
+| `full_report` | auditor, supervisor, admin | the server fetches the audits itself: an **auditor** only their own, supervisors and admins all. The browser sends filters only (`startDate`, `endDate`, `areaId`), never figures |
 
 * The role is read from `profiles` by the server. The request body cannot supply it (unknown fields are rejected).
 * The public anon key is a valid JWT but identifies no user, so it is refused (401).
@@ -53,6 +53,9 @@ All take `(p_start_date date, p_end_date date)` unless stated. Dates are inclusi
 
 Definitions: *coverage* = distinct active outlets audited ÷ active outlets registered. Outlet recency looks at all history, so an outlet with no audit in the period still appears (`visit_count` 0) and can be reported overdue.
 
+## Report flow (`full_report`)
+`validate` (filters only; any other field, including `reportData` or a role, is rejected) → `reportScopeUserId` and `fetchReportAudits` (service role, explicit user filter for auditors) → shared `buildAiReportMetrics` → minimum-sample rule → sanitised prompt → Gemini → structure check → every bullet with a figure not in the server's metrics is withheld and counted → response with the metrics, period, area, generation time and truncation flag.
+
 ## Roles of each part
 | Deterministic code | Gemini |
 |---|---|
@@ -75,7 +78,8 @@ The confidence label is **data confidence**: how complete the outlet link and GP
 `GEMINI_API_KEY` (required) · `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (provided by Supabase) · `GEMINI_MODEL`, `AI_MIN_AUDITS`, `AI_RATE_LIMIT_*` (optional).
 
 ## Known limitations (be honest about these)
-1. **`full_report` still narrates metrics computed in the browser.** They are validated and every figure in the AI text is checked against them, and the endpoint now needs a signed-in user, but the server cannot vouch that the metrics are true. Fixing it means moving the 436-line report builder (`src/services/reportService.js`) and the product catalogue into shared code or a database function. **PROPOSED, not done.**
+1. **Report figures come from the server, but only the newest 1000 matching audits are used** (the same cap as the report page). The response says when the list was truncated (`truncated`, `matching_audits`). The page and the server compute the figures with one shared module (`supabase/functions/_shared/reportMetrics.ts`), and the page refuses to show AI text if its own figures differ from the server's (`src/services/reportConsistency.js`). **IMPLEMENTED and tested with fakes; NOT VERIFIED:** that the Supabase deploy bundles the `_shared` imports, and behaviour against the live database.
+   * Report date filters now use East Africa Time day boundaries in the browser as well as on the server, so the page and the server agree. This changes where an audit made between midnight and 03:00 appears in History and Reports compared with before.
 2. The base schema (`profiles`, `areas`, `audit_submissions`, and their policies) is not versioned, so the database cannot be rebuilt from source control. **BLOCKED** until the live schema is exported.
 3. Feedback and conversations are still stored inside one JSON column; a dedicated `ai_feedback` table is **PROPOSED**. Acceptable at current scale; it limits per-query-type analysis.
 4. Injection screening is pattern based and can miss new attacks.

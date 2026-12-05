@@ -111,7 +111,7 @@ accuracy claim is made.
 ### Roles and AI access
 | Role | Audits | AI assistant / brief | AI report narration |
 |---|---|---|---|
-| Auditor | own | no | yes |
+| Auditor | own | no | yes (own audits only) |
 | Supervisor | all | yes | yes |
 | Admin | all | yes | yes |
 
@@ -138,7 +138,7 @@ from this repository alone. Apply the new migrations in order after taking a bac
   invite flow would need a Supabase Edge Function holding the service-role
   key, which is a deliberate scope cut to avoid ever shipping that key
   to the browser.
-- The AI report narration still receives metrics computed in the browser (see `docs/AI_ARCHITECTURE.md`).
+- AI reports use the newest 1000 matching audits and say when the list was truncated (see `docs/AI_ARCHITECTURE.md`).
 - Reports currently fetch and aggregate client-side, which is fine at
   current audit volumes but would need a server-side aggregation (e.g. a
   Postgres view or RPC function) if audit volume grows into the thousands.

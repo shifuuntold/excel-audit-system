@@ -57,6 +57,6 @@ because the live base schema (`profiles`, `areas`, `audit_submissions`, their po
 | Dates interpreted in East Africa Time | Implemented and verified | Migration `20260813`; the legacy summary function is not in the repo and is left in UTC. |
 | Management Brief renamed; period and generation time shown | Implemented but not fully verified | UI text only; not exercised in a browser. |
 | CI (lint, test, build) | Patch prepared | `.github/workflows/ci.yml`; has not run on GitHub yet. |
-| `full_report` computed server-side | **Proposed, not done** | Still narrates browser-computed metrics (validated and number-checked). |
+| `full_report` computed server-side, scoped by role | Implemented and verified with fakes; deploy bundling and live data **not verified** | Browser sends filters only; auditors see only their own audits; shared formula with the page; page refuses mismatching figures; 18 server tests + 6 parity tests. |
 | `ai_feedback` table / `ai_messages` split | Proposed | JSON column kept; trade-off documented. |
 | Dependency vulnerabilities | Not fixed | `npm audit`: dompurify, nanoid, react-router, source-map-js, vite (fixes exist) and xlsx (no fix available; the app only writes workbooks). `npm audit fix` crashed in this environment; run it locally and test. |
